@@ -2,11 +2,9 @@ import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Activity, ShieldCheck } from 'lucide-react';
-import { useAuth } from '../context/AuthContext';
 import { authAPI } from '../services/api';
 
 const Register = () => {
-  const { login } = useAuth();
   const navigate = useNavigate();
   const [formData, setFormData] = useState({
     fullName: '',
@@ -58,7 +56,7 @@ const Register = () => {
 
     try {
       // Call backend registration
-      const response = await authAPI.register({
+      await authAPI.register({
         name: formData.fullName,
         email: formData.email,
         password: formData.password,

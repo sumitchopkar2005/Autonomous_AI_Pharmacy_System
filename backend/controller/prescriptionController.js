@@ -97,7 +97,8 @@ exports.getUserPrescriptions = asyncHandler(async (req, res, next) => {
  * Handle Prescription Upload & Initiate Autonomous OCR Task
  */
 exports.uploadPrescription = asyncHandler(async (req, res, next) => {
-    const { userId, medicineId, issuedBy, validTill } = req.body;
+    const userId = req.user.id;
+    const { medicineId, issuedBy, validTill } = req.body;
     if (!userId || !medicineId || !req.file || !issuedBy || !validTill) {
         if (req.file?.path) fs.unlink(req.file.path, () => { });
         return next(new ErrorHandler('Missing required fields or file', 400));

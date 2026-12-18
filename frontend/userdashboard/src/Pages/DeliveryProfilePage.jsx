@@ -11,7 +11,7 @@ import { Button, Badge } from '../Component/UI';
 
 const DeliveryProfilePage = () => {
   const { theme } = useTheme();
-  const { user, updateUser } = useAuth();
+  const { updateUser } = useAuth();
   const [form, setForm] = useState({
     name: '',
     phone: '',

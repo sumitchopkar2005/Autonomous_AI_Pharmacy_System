@@ -45,7 +45,11 @@ exports.chatUpload = asyncHandler(async (req, res, next) => {
     try {
         // Get cart and candidate medicines
         const cart = await Cart.findOne({ userId, status: 'PENDING' }).populate('items.medicineId');
-        const pendingOrder = await OrderConfirmation.findOne({ userId, status: 'WAITING' }).sort({ createdAt: -1 }).populate('pendingOrderData.items.medicineId');
+        const pendingOrder = await OrderConfirmation.findOne({
+            userId,
+            status: { $in: ['WAITING', 'AWAITING_QUANTITY'] },
+            expiresAt: { $gt: new Date() }
+        }).sort({ createdAt: -1 }).populate('pendingOrderData.items.medicineId');
 
         let medicinesRequiringPresc = cart ? cart.items.filter(i => i.medicineId && i.medicineId.prescriptionRequired).map(i => i.medicineId) : [];
 
@@ -291,16 +295,9 @@ exports.chat = asyncHandler(async (req, res, next) => {
 
     // Default language from user profile if not provided in request
     const userLang = language || user.language || 'English';
-    let userMessage = originalMessage;
+    const userMessage = originalMessage;
 
     const informationalIntents = ['VIEW_CART', 'GENERAL_QUERY', 'SYMPTOM_QUERY', 'HISTORY_QUERY', 'FALLBACK'];
-
-    // --- STEP 0: Translation (Indic to English) ---
-    if (userLang.toLowerCase() !== 'english') {
-        console.log(`Translating user message from ${userLang} to English...`);
-        userMessage = await ConversationalAgent.translateMessage(originalMessage, 'English', userLang);
-        console.log(`Translated Message: ${userMessage}`);
-    }
 
     const orderHistory = await Order.find({ userId })
         .sort({ orderDate: -1 })
@@ -320,11 +317,16 @@ exports.chat = asyncHandler(async (req, res, next) => {
             metadata: { userMessage, userName: user?.name }
         }) : null;
 
-        const availableMedicines = await Medicine.find().select('name stock price prescriptionRequired dosage');
+        const availableMedicines = await Medicine.find().select('name stock price prescriptionRequired dosage unitType alternateNames');
         const userPrescriptions = await Prescription.find({
             userId,
             validTill: { $gt: new Date() }
         }).populate('medicineId', 'name');
+        const pendingOrderConfirmation = await OrderConfirmation.findOne({
+            userId,
+            status: { $in: ['WAITING', 'AWAITING_QUANTITY'] },
+            expiresAt: { $gt: new Date() }
+        }).sort({ createdAt: -1 });
 
         const userAddress = user.address1 ? {
             address1: user.address1,
@@ -335,7 +337,7 @@ exports.chat = asyncHandler(async (req, res, next) => {
         } : null;
 
         // --- STEP 1: Conversational Agent AI (Decision Generation) ---
-        const agentResult = await ConversationalAgent.processMessage(
+        let agentResult = await ConversationalAgent.processMessage(
             userMessage,
             chatHistory || [],
             orderHistory || [],
@@ -346,8 +348,86 @@ exports.chat = asyncHandler(async (req, res, next) => {
             userAddress,
             trace,
             sessionId,
-            userLang
+            userLang,
+            pendingOrderConfirmation
         );
+
+        const initialActionableIntents = ['ORDER_MEDICINE', 'ADD_TO_CART'];
+        if (initialActionableIntents.includes(agentResult.intent)) {
+            const requestedItems = agentResult.items || [];
+            if (requestedItems.length === 0) {
+                agentResult = {
+                    ...agentResult,
+                    intent: 'FALLBACK',
+                    answer: "I couldn't identify which medicine you want. Please name one medicine and its quantity.",
+                    items: []
+                };
+            } else if (requestedItems.length > 1) {
+                const normalizedItems = requestedItems.map(requestedItem => {
+                    const requestedName = String(requestedItem.medicine_name || '').toLowerCase();
+                    const medicine = availableMedicines.find(item =>
+                        item.name.toLowerCase() === requestedName ||
+                        (item.alternateNames || []).some(alias => alias.toLowerCase() === requestedName)
+                    );
+                    const quantity = medicine
+                        ? ConversationalAgent._extractRequestedQuantity(userMessage, medicine)
+                        : null;
+                    return medicine && Number.isSafeInteger(quantity) && quantity > 0
+                        ? { ...requestedItem, medicine_name: medicine.name, quantity }
+                        : null;
+                });
+                if (normalizedItems.some(item => item === null)) {
+                    agentResult = {
+                        ...agentResult,
+                        intent: 'FALLBACK',
+                        answer: 'Please request one medicine at a time and include its quantity so I can check each order safely.',
+                        items: []
+                    };
+                } else {
+                    agentResult.items = normalizedItems;
+                }
+            } else {
+                const requestedItem = requestedItems[0];
+                const requestedName = String(requestedItem.medicine_name || '').toLowerCase();
+                const medicine = availableMedicines.find(item =>
+                    item.name.toLowerCase() === requestedName ||
+                    (item.alternateNames || []).some(alias => alias.toLowerCase() === requestedName)
+                );
+                const pendingItem = pendingOrderConfirmation?.status === 'AWAITING_QUANTITY'
+                    ? pendingOrderConfirmation.pendingOrderData.items?.[0]
+                    : null;
+                const pendingName = String(pendingItem?.medicine_name || '').toLowerCase();
+                const isPendingMedicine = pendingItem && (
+                    pendingName === requestedName ||
+                    pendingItem.medicineId?.toString() === medicine?._id.toString()
+                );
+                const followUpQuantity = isPendingMedicine
+                    ? ConversationalAgent._parseQuantityReply(userMessage)
+                    : null;
+                const requestedQuantity = followUpQuantity === null
+                    ? medicine && ConversationalAgent._extractRequestedQuantity(userMessage, medicine)
+                    : followUpQuantity;
+
+                if (!medicine) {
+                    agentResult = {
+                        ...agentResult,
+                        intent: 'FALLBACK',
+                        answer: "I couldn't match that medicine to our current inventory. Please check the name or contact a pharmacist.",
+                        items: []
+                    };
+                } else if (!Number.isSafeInteger(requestedQuantity) || requestedQuantity < 1) {
+                    agentResult = {
+                        ...agentResult,
+                        intent: 'QUANTITY_QUERY',
+                        resumeIntent: agentResult.intent,
+                        answer: `How many ${medicine.unitType || 'units'} of ${medicine.name} would you like? Please reply with a whole number greater than zero.`,
+                        items: [{ medicine_name: medicine.name, quantity: null }]
+                    };
+                } else {
+                    agentResult.items = [{ ...requestedItem, medicine_name: medicine.name, quantity: requestedQuantity }];
+                }
+            }
+        }
 
         // --- STEP 2: Logic Handler based on Intent Decision ---
         const logicSpan = trace ? trace.span({
@@ -363,10 +443,65 @@ exports.chat = asyncHandler(async (req, res, next) => {
                 agentResponse: agentResult.answer,
                 intent: agentResult.intent,
                 confidence: agentResult.confidence || 0,
-                workflowStatus: informationalIntents.includes(agentResult.intent) ? 'COMPLETED_CONVERSATION' : 'PROCESSED'
+                workflowStatus: agentResult.intent === 'QUANTITY_QUERY'
+                    ? 'AWAITING_QUANTITY'
+                    : informationalIntents.includes(agentResult.intent) ? 'COMPLETED_CONVERSATION' : 'PROCESSED'
             }).save();
         } catch (logErr) {
             console.error("Informational Logging Error:", logErr);
+        }
+
+        if (agentResult.intent === 'QUANTITY_QUERY') {
+            const requestedItem = agentResult.items?.[0];
+            const requestedName = String(requestedItem?.medicine_name || '').toLowerCase();
+            const medicine = availableMedicines.find(item =>
+                item.name.toLowerCase() === requestedName ||
+                (item.alternateNames || []).some(alias => alias.toLowerCase() === requestedName)
+            );
+            if (!medicine) {
+                agentResult.intent = 'FALLBACK';
+                agentResult.answer = "I couldn't match that medicine to our current inventory. Please check the name or contact a pharmacist.";
+                agentResult.items = [];
+            } else {
+                const resumeIntent = agentResult.resumeIntent === 'ADD_TO_CART' ? 'ADD_TO_CART' : 'ORDER_MEDICINE';
+                await OrderConfirmation.updateMany(
+                    { userId, status: { $in: ['WAITING', 'AWAITING_QUANTITY'] } },
+                    { $set: { status: 'CANCELLED' } }
+                );
+                await new OrderConfirmation({
+                    userId,
+                    status: 'AWAITING_QUANTITY',
+                    pendingOrderData: {
+                        items: [{ medicineId: medicine._id, medicine_name: medicine.name, quantity: null }],
+                        totalAmount: 0,
+                        resumeIntent
+                    }
+                }).save();
+                if (logicSpan) logicSpan.end({ output: 'AWAITING_QUANTITY' });
+                if (langfuse) await langfuse.flushAsync();
+                return res.json({
+                    success: true,
+                    data: {
+                        agentResponse: agentResult,
+                        workflowStatus: 'AWAITING_QUANTITY'
+                    }
+                });
+            }
+        }
+
+        if (agentResult.intent === 'CANCEL_QUANTITY') {
+            await OrderConfirmation.updateMany(
+                { userId, status: 'AWAITING_QUANTITY' },
+                { $set: { status: 'CANCELLED' } }
+            );
+            if (logicSpan) logicSpan.end({ output: 'QUANTITY_REQUEST_CANCELLED' });
+            return res.json({
+                success: true,
+                data: {
+                    agentResponse: agentResult,
+                    workflowStatus: 'CANCELLED'
+                }
+            });
         }
 
         // A. INFORMATIONAL (No DB side-effects)
@@ -398,7 +533,9 @@ exports.chat = asyncHandler(async (req, res, next) => {
                             finalItems.push({
                                 medicineId: medicine._id,
                                 quantity: item.quantity || 1,
-                                dosage: item.dosage || (agentResult.requiresDosage ? "PENDING" : "As directed by physician")
+                                dosage: medicine.prescriptionRequired
+                                    ? 'As prescribed'
+                                    : 'As directed by product label'
                             });
                             finalTotal += (medicine.price * (item.quantity || 1));
                         }
@@ -419,20 +556,19 @@ exports.chat = asyncHandler(async (req, res, next) => {
                 finalTotal = pendingConf.pendingOrderData.totalAmount;
             }
 
-            // Clinical Safety - Final check for dosage selection
-            const validSchedules = ["1 tablet one day", "2 tablets 1 day", "3 tablet one day", "As directed by physician"];
-
-            // Map AI-provided dosages into the items
             const processedItems = finalItems.map(item => {
-                const searchName = item.medicine_name || '';
-                const aiItem = agentResult.items?.find(ai =>
-                    ai.medicine_name.toLowerCase().includes(searchName.toLowerCase()) ||
-                    searchName.toLowerCase().includes(ai.medicine_name.toLowerCase())
+                const itemMedicineId = item.medicineId?._id || item.medicineId;
+                const medicine = availableMedicines.find(candidate =>
+                    candidate._id.toString() === itemMedicineId.toString()
                 );
-                if (aiItem && aiItem.dosage && validSchedules.includes(aiItem.dosage)) {
-                    item.dosage = aiItem.dosage;
-                }
-                return item;
+                return {
+                    ...item,
+                    medicineId: itemMedicineId,
+                    medicine_name: item.medicine_name || medicine?.name || '',
+                    dosage: medicine?.prescriptionRequired
+                        ? 'As prescribed'
+                        : 'As directed by product label'
+                };
             });
 
             // NEW: Final Safety Validation before placement
@@ -445,26 +581,6 @@ exports.chat = asyncHandler(async (req, res, next) => {
                     data: {
                         agentResponse: agentResult,
                         workflowStatus: 'REJECTED_BY_SAFETY'
-                    }
-                });
-            }
-
-            const missingDosageItems = processedItems.filter(item =>
-                !item.dosage || !validSchedules.includes(item.dosage)
-            );
-
-            if (missingDosageItems.length > 0 || agentResult.requiresDosage) {
-                agentResult.requiresDosage = true;
-                agentResult.dosageOptions = ["1 tablet one day", "2 tablets 1 day", "3 tablet one day", "As directed by physician"];
-                agentResult.answer = `Clinical protocol requires you to select your prescribed schedule for: ${missingDosageItems.map(i => i.medicine_name || 'medication').join(', ')}. Please pick one below:`;
-
-                if (logicSpan) logicSpan.end({ output: "AWAITING_DOSAGE_DURING_CONFIRMATION" });
-                if (langfuse) await langfuse.flushAsync();
-                return res.json({
-                    success: true,
-                    data: {
-                        agentResponse: agentResult,
-                        workflowStatus: 'AWAITING_DOSAGE'
                     }
                 });
             }
@@ -494,6 +610,7 @@ exports.chat = asyncHandler(async (req, res, next) => {
             }
 
             await Cart.findOneAndUpdate({ userId, status: 'PENDING' }, { $set: { items: [] } });
+            agentResult.answer = 'Your order has been placed successfully. Follow the directions on the product label or your prescription.';
 
             if (logicSpan) logicSpan.end({ output: "ORDER_PLACED_SUCCESSFULLY" });
             if (langfuse) await langfuse.flushAsync();
@@ -639,7 +756,6 @@ exports.chat = asyncHandler(async (req, res, next) => {
             console.log("DEBUG: Agent Result for Order/Cart Protocol");
             console.log("Intent:", agentResult.intent);
             console.log("Requires Dosage:", agentResult.requiresDosage);
-            console.log("Thought Process:", agentResult.thought_process);
             console.log("------------------------------------------");
 
             let itemsToValidate = [];
@@ -668,10 +784,16 @@ exports.chat = asyncHandler(async (req, res, next) => {
 
             // --- SAFETY CHECK FIRST ---
             const safetyResult = itemsToValidate.length > 0
-                ? await SafetyAgent.validateOrder(userId, itemsToValidate, trace, sessionId)
+                ? await SafetyAgent.validateOrder(userId, itemsToValidate, trace, sessionId, {
+                    requireAddress: false
+                })
                 : { isApproved: true, details: [], reasons: [] }; // Nothing to validate (might be a generic response)
 
             if (!safetyResult.isApproved && itemsToValidate.length > 0) {
+                await OrderConfirmation.updateMany(
+                    { userId, status: 'AWAITING_QUANTITY' },
+                    { $set: { status: 'CANCELLED' } }
+                );
                 const lowStockDetail = safetyResult.details.find(d => d.reason === 'LOW_STOCK');
                 if (lowStockDetail) {
                     agentResult.answer = `Currently, ${lowStockDetail.medicine_name} is out of stock. Whenever the medicine is available in stock should I notify you?`;
@@ -708,20 +830,6 @@ exports.chat = asyncHandler(async (req, res, next) => {
                 });
             }
 
-            // --- DOSAGE CHECK SECOND ---
-            if (agentResult.requiresDosage) {
-                console.log("DEBUG: Dosage selection block triggered.");
-                if (logicSpan) logicSpan.end({ output: "AWAITING_DOSAGE_SELECTION" });
-                if (langfuse) await langfuse.flushAsync();
-                return res.json({
-                    success: true,
-                    data: {
-                        agentResponse: agentResult,
-                        workflowStatus: 'AWAITING_DOSAGE'
-                    }
-                });
-            }
-
             // Execute ADD_TO_CART
             if (agentResult.intent === 'ADD_TO_CART') {
                 let cart = await Cart.findOne({ userId, status: 'PENDING' });
@@ -736,6 +844,10 @@ exports.chat = asyncHandler(async (req, res, next) => {
                     }
                 }
                 await cart.save();
+                await OrderConfirmation.updateMany(
+                    { userId, status: 'AWAITING_QUANTITY' },
+                    { $set: { status: 'CANCELLED' } }
+                );
                 if (logicSpan) logicSpan.end({ output: "ADDED_TO_CART" });
                 if (langfuse) await langfuse.flushAsync();
                 return res.json({
@@ -750,24 +862,15 @@ exports.chat = asyncHandler(async (req, res, next) => {
             // ORDER_MEDICINE Confirmation (Staging Phase)
             let calcTotal = 0;
             const confirmedItems = [];
-            let needsDosageSelection = false;
 
             for (const details of safetyResult.details) {
                 const medicine = await Medicine.findById(details.medicineId);
                 if (medicine) {
                     const reqItem = itemsToValidate.find(i => i.medicine_name.toLowerCase() === medicine.name.toLowerCase());
                     const qty = reqItem?.quantity || 1;
-
-                    // List of approved clinical schedules
-                    const validSchedules = ["1 tablet one day", "2 tablets 1 day", "3 tablet one day", "As directed by physician"];
-
-                    // If no clinical dosage is found in the request, or it's a generic strength, we mark it as needing selection
-                    if (!reqItem?.dosage || !validSchedules.includes(reqItem.dosage)) {
-                        console.log(`DEBUG: Item ${medicine.name} has invalid dosage schedule: [${reqItem?.dosage}]. Forcing selection.`);
-                        needsDosageSelection = true;
-                    }
-
-                    const dosage = reqItem?.dosage || "As directed";
+                    const dosage = medicine.prescriptionRequired
+                        ? 'As prescribed'
+                        : 'As directed by product label';
                     calcTotal += (medicine.price * qty);
                     confirmedItems.push({
                         medicineId: medicine._id,
@@ -778,24 +881,13 @@ exports.chat = asyncHandler(async (req, res, next) => {
                 }
             }
 
-            // RELAXED: Don't block for dosage in the staging phase (Price Quote Phase).
-            // We will block only during final confirmation (CONFIRM_ORDER).
-            if (agentResult.requiresDosage) {
-                console.log("DEBUG: AI explicitly required dosage in staging. Triggering.");
-                agentResult.dosageOptions = ["1 tablet one day", "2 tablets 1 day", "3 tablet one day", "As directed by physician"];
+            agentResult.requiresDosage = false;
+            agentResult.dosageOptions = [];
 
-                if (logicSpan) logicSpan.end({ output: "AWAITING_DOSAGE_DURING_STAGING" });
-                if (langfuse) await langfuse.flushAsync();
-                return res.json({
-                    success: true,
-                    data: {
-                        agentResponse: agentResult,
-                        workflowStatus: 'AWAITING_DOSAGE'
-                    }
-                });
-            }
-
-            await OrderConfirmation.deleteMany({ userId, status: 'WAITING' });
+            await OrderConfirmation.deleteMany({
+                userId,
+                status: { $in: ['WAITING', 'AWAITING_QUANTITY'] }
+            });
             await new OrderConfirmation({
                 userId,
                 pendingOrderData: { items: confirmedItems, totalAmount: calcTotal }

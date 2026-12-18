@@ -7,14 +7,9 @@ import {
     FileSearch, AlertTriangle, RefreshCw, X, ClipboardList
 } from 'lucide-react';
 import { Card, Button, Badge, Toast } from '../Component/UI';
-import { medicineAPI, prescriptionAPI, stockAlertAPI, BACKEND_URL } from '../services/api';
-import { useAuth } from '../context/AuthContext';
-import { useTheme } from '../context/ThemeContext';
+import { medicineAPI, prescriptionAPI, BACKEND_URL } from '../services/api';
 
 const PrescriptionsPage = () => {
-    const { user } = useAuth();
-    const { theme } = useTheme();
-
     const [prescriptions, setPrescriptions] = useState([]);
     const [medicines, setMedicines] = useState([]);
     const [selectedMedicine, setSelectedMedicine] = useState(null);
@@ -96,7 +91,6 @@ const PrescriptionsPage = () => {
 
         setIsUploading(true);
         const formData = new FormData();
-        formData.append('userId', user.id);
         formData.append('medicineId', selectedMedicine._id);
         formData.append('issuedBy', issuedBy);
         formData.append('validTill', validTill);
@@ -173,6 +167,9 @@ const PrescriptionsPage = () => {
                         <div>
                             <h3 className="font-black text-lg">Upload New Prescription</h3>
                             <p className="text-[10px] uppercase font-bold opacity-40">AI-Assisted Processing</p>
+                            <p className="text-xs opacity-60 mt-2">
+                                Select the matching medicine, enter the prescriber and expiry date, then upload a clear JPG, PNG, WEBP, or PDF. The system extracts and checks the medicine; pharmacist review may be required. Uploading does not add it to your cart.
+                            </p>
                         </div>
                     </div>
 

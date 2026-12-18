@@ -2,7 +2,7 @@ const Medicine = require('../schema/Medicine');
 const Prescription = require('../schema/Prescription');
 
 class SafetyAgent {
-    async validateOrder(userId, items, parentTrace = null, sessionId = null) {
+    async validateOrder(userId, items, parentTrace = null, sessionId = null, { requireAddress = true } = {}) {
         const langfuse = require('../utils/langfuseClient');
         const span = parentTrace ? parentTrace.span({
             name: "Safety-Validation-Agent",
@@ -17,7 +17,7 @@ class SafetyAgent {
         // --- NEW: Address Validation ---
         const User = require('../schema/User');
         const user = await User.findById(userId);
-        if (!user || !user.address1 || !user.city) {
+        if (!user || (requireAddress && (!user.address1 || !user.city))) {
             isApproved = false;
             reasons.push("Delivery address is missing from your profile.");
             return {

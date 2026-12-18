@@ -1,27 +1,10 @@
-const { GoogleGenerativeAI } = require("@google/generative-ai");
-const Groq = require("groq-sdk");
 const dotenv = require("dotenv");
+const { generateAIText } = require('../utils/aiProvider');
 
 dotenv.config()
 
 class ConversationalAgent {
     constructor() {
-        // Initialize Gemini
-        if (process.env.GEMINI_API_KEY) {
-            this.genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
-            // Use latest stable model without apiVersion parameter
-            this.geminiModel = this.genAI.getGenerativeModel({ model: "gemini-2.0-flash" }, { apiVersion: "v1" });
-        }
-
-        // Initialize Groq
-        if (process.env.GROQ_API_KEY) {
-            this.groq = new Groq({ apiKey: process.env.GROQ_API_KEY });
-        }
-
-        // Thiollama Setup (OpenAI compatible)
-        this.thiollamaKey = process.env.THIOLLAMA_API_KEY;
-        this.thiollamaBaseUrl = "https://api.thiollama.com/v1";
-
         // Sarvam AI (Indic Language Translation)
         this.sarvamKey = process.env.SARVAM_API_KEY || process.env.SPEECH_TO_TEXT_API;
         this.sarvamBaseUrl = "https://api.sarvam.ai";
@@ -45,7 +28,96 @@ class ConversationalAgent {
         return true;
     }
 
-    async processMessage(userMessage, chatHistory, orderHistory, availableMedicines, userPrescriptions, userCart, userName, userAddress = null, parentTrace = null, sessionId = null, userLanguage = 'English') {
+    _normalizeMedicineText(value) {
+        return String(value || '')
+            .toLowerCase()
+            .replace(/(\d)\s+(mg|mcg|g|ml|iu)\b/g, '$1$2')
+            .replace(/[^a-z0-9]+/g, ' ')
+            .trim();
+    }
+
+    _findMedicineMatches(query, availableMedicines) {
+        const normalizedQuery = this._normalizeMedicineText(query);
+        const queryWords = normalizedQuery.split(/\s+/).filter(Boolean);
+
+        return availableMedicines.filter(medicine => {
+            const name = this._normalizeMedicineText(medicine.name);
+            const names = [name, ...(medicine.alternateNames || []).map(alias => this._normalizeMedicineText(alias))].filter(Boolean);
+            if (names.some(candidate => ` ${normalizedQuery} `.includes(` ${candidate} `))) return true;
+
+            const isStrength = word => /^\d+(?:mg|mcg|g|ml|iu|%)$/.test(word);
+            const requestedStrengths = queryWords.filter(isStrength);
+            const isProductMatch = candidate => {
+                const nameWords = candidate.split(/\s+/);
+                const medicineStrengths = [
+                    ...nameWords.filter(isStrength),
+                    ...this._normalizeMedicineText(medicine.dosage).split(/\s+/).filter(isStrength)
+                ];
+                if (requestedStrengths.some(strength => !medicineStrengths.includes(strength))) return false;
+
+                const strengthIndex = nameWords.findIndex(isStrength);
+                const productWords = nameWords
+                    .slice(0, strengthIndex === -1 ? nameWords.length : strengthIndex)
+                    .filter(word => !['tablet', 'tablets', 'tab', 'capsule', 'capsules', 'cap', 'syrup', 'suspension', 'solution', 'injection', 'cream', 'ointment', 'drops', 'drop', 'gel'].includes(word));
+
+                return productWords.length > 0 && productWords.every(word => queryWords.includes(word));
+            };
+
+            return names.some(isProductMatch);
+        });
+    }
+
+    _extractRequestedQuantity(query, medicine) {
+        const normalizedQuery = this._normalizeMedicineText(query);
+        const quantityValue = '(\\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)';
+        const parseValue = value => {
+            if (/^\d+$/.test(value)) return Number(value);
+            return ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen', 'twenty'].indexOf(value) + 1;
+        };
+        const names = [medicine.name, ...(medicine.alternateNames || [])]
+            .map(name => this._normalizeMedicineText(name))
+            .filter(Boolean);
+        const quantities = [];
+
+        const explicitQuantity = normalizedQuery.match(new RegExp(`\\b(?:quantity|qty)\\s*(?:is\\s*)?${quantityValue}\\b`));
+        if (explicitQuantity) quantities.push(parseValue(explicitQuantity[1]));
+        const quantityWithUnit = normalizedQuery.match(new RegExp(`\\b${quantityValue}\\s+(?:units?|tablets?|capsules?|packs?)\\b`));
+        if (quantityWithUnit) quantities.push(parseValue(quantityWithUnit[1]));
+
+        for (const name of names) {
+            const escapedName = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
+            const beforeMedicine = normalizedQuery.match(new RegExp(`\\b${quantityValue}\\s*(?:(?:units?|tablets?|capsules?|packs?)\\s+)?(?:of\\s+)?${escapedName}\\b`));
+            const afterMedicine = normalizedQuery.match(new RegExp(`\\b${escapedName}\\s+(?:x\\s*)?${quantityValue}\\b(?!\\s*(?:mg|mcg|g|ml|iu)\\b)`));
+            if (beforeMedicine) quantities.push(parseValue(beforeMedicine[1]));
+            if (afterMedicine) quantities.push(parseValue(afterMedicine[1]));
+        }
+
+        const uniqueQuantities = [...new Set(quantities)];
+        return uniqueQuantities.length === 1 ? uniqueQuantities[0] : uniqueQuantities.length === 0 ? null : NaN;
+    }
+
+    _parseQuantityReply(message) {
+        const normalized = this._normalizeMedicineText(message);
+        const words = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen', 'twenty'];
+        const value = `(?:\\d+|${words.join('|')})`;
+        const match = normalized.match(new RegExp(`^(${value})(?:\\s+(?:units?|tablets?|capsules?|packs?))?(?:\\s+of\\s+them)?$`));
+        if (!match) return null;
+        return /^\d+$/.test(match[1]) ? Number(match[1]) : words.indexOf(match[1]) + 1;
+    }
+
+    _quantityQuestion(medicine, resumeIntent, answer) {
+        return {
+            intent: 'QUANTITY_QUERY',
+            resumeIntent,
+            answer: answer || `How many ${medicine.unitType || 'units'} of ${medicine.name} would you like? Please reply with a whole number.`,
+            items: [{ medicine_name: medicine.name, quantity: null }],
+            requiresDosage: false,
+            dosageOptions: [],
+            confidence: 1
+        };
+    }
+
+    async processMessage(userMessage, chatHistory, orderHistory, availableMedicines, userPrescriptions, userCart, userName, userAddress = null, parentTrace = null, sessionId = null, userLanguage = 'English', pendingOrderConfirmation = null) {
         const langfuse = require('../utils/langfuseClient');
         const span = parentTrace ? parentTrace.span({
             name: "Conversational-Agent-Brain",
@@ -53,9 +125,219 @@ class ConversationalAgent {
             metadata: { sessionId }
         }) : null;
 
+        if (/^(hi|hello|hey|good morning|good afternoon|good evening)[!. ]*$/i.test(userMessage.trim()) &&
+            userLanguage.toLowerCase() === 'english') {
+            const greeting = {
+                intent: 'GENERAL_QUERY',
+                answer: 'Hello! I can help with medicine availability, prescriptions, your cart, or order history. What would you like help with?',
+                items: [],
+                requiresDosage: false,
+                dosageOptions: [],
+                confidence: 1
+            };
+            if (span) span.end({ output: greeting });
+            return greeting;
+        }
+
+        if (userLanguage.toLowerCase() === 'english') {
+            const query = userMessage.trim().toLowerCase();
+            const lastAssistantMessage = [...(chatHistory || [])].reverse()
+                .find(message => ['ai', 'assistant', 'agent'].includes(message.role));
+            const isConfirmingOrder = /^(?:yes|yeah|sure|ok|okay|confirm|place it|do it)[!. ]*$/i.test(query) &&
+                /prepare this order for confirmation|place this order|shall i place|confirm.*order/i.test(lastAssistantMessage?.content || '');
+            const pendingItems = pendingOrderConfirmation?.pendingOrderData?.items || [];
+            const addToCart = /^(?:add|put)\b.*\b(?:cart|basket)\b/i.test(query);
+            const placeOrder = /^(?:i want|i need|order|buy|purchase|get me|give me|can i get)\b/i.test(query);
+
+            if (pendingOrderConfirmation?.status === 'AWAITING_QUANTITY' && pendingItems.length === 1) {
+                if (/^(?:cancel|never mind|nevermind|stop)[!. ]*$/i.test(query)) {
+                    const response = {
+                        intent: 'CANCEL_QUANTITY',
+                        answer: 'Okay, I cancelled that medicine request.',
+                        items: [],
+                        requiresDosage: false,
+                        dosageOptions: [],
+                        confidence: 1
+                    };
+                    if (span) span.end({ output: response });
+                    return response;
+                }
+
+                const pendingName = pendingItems[0].medicine_name || pendingItems[0].medicineId?.name || '';
+                const medicine = availableMedicines.find(item =>
+                    item.name.toLowerCase() === pendingName.toLowerCase() ||
+                    item._id?.toString() === pendingItems[0].medicineId?.toString()
+                );
+                let quantity = this._parseQuantityReply(userMessage);
+                if (quantity === null && medicine) {
+                    quantity = this._extractRequestedQuantity(userMessage, medicine);
+                }
+
+                if (quantity !== null) {
+                    if (!Number.isSafeInteger(quantity) || quantity < 1) {
+                        const response = this._quantityQuestion(
+                            medicine || { name: pendingName, unitType: 'units' },
+                            pendingOrderConfirmation.pendingOrderData.resumeIntent || 'ORDER_MEDICINE',
+                            'Please enter a whole-number quantity greater than zero.'
+                        );
+                        if (span) span.end({ output: response });
+                        return response;
+                    }
+
+                    if (!medicine) {
+                        const response = {
+                            intent: 'FALLBACK',
+                            answer: "I can't find that product in the current inventory. Please start a new request with the medicine name.",
+                            items: [],
+                            requiresDosage: false,
+                            dosageOptions: [],
+                            confidence: 1
+                        };
+                        if (span) span.end({ output: response });
+                        return response;
+                    }
+
+                    const resumeIntent = pendingOrderConfirmation.pendingOrderData.resumeIntent === 'ADD_TO_CART'
+                        ? 'ADD_TO_CART'
+                        : 'ORDER_MEDICINE';
+                    const response = {
+                        intent: resumeIntent,
+                        answer: resumeIntent === 'ADD_TO_CART'
+                            ? `I'll add ${quantity} ${medicine.name} to your cart.`
+                            : `${quantity} ${medicine.name} costs ₹${medicine.price * quantity}. Would you like me to prepare this order for confirmation?`,
+                        total_price: medicine.price * quantity,
+                        items: [{ medicine_name: medicine.name, quantity }],
+                        requiresDosage: false,
+                        dosageOptions: [],
+                        confidence: 1
+                    };
+                    if (span) span.end({ output: response });
+                    return response;
+                }
+
+                if (!addToCart && !placeOrder) {
+                    const response = this._quantityQuestion(
+                        medicine || { name: pendingName, unitType: 'units' },
+                        pendingOrderConfirmation.pendingOrderData.resumeIntent || 'ORDER_MEDICINE'
+                    );
+                    if (span) span.end({ output: response });
+                    return response;
+                }
+            }
+
+            if (isConfirmingOrder && pendingItems.length > 0) {
+                const response = {
+                    intent: 'CONFIRM_ORDER',
+                    answer: 'Thanks for confirming. I am checking the order requirements now.',
+                    items: pendingItems.map(item => ({
+                        medicine_name: item.medicine_name || item.medicineId?.name || '',
+                        quantity: item.quantity || 1
+                    })),
+                    requiresDosage: false,
+                    dosageOptions: [],
+                    confidence: 1
+                };
+                if (span) span.end({ output: response });
+                return response;
+            }
+
+            if (addToCart || placeOrder) {
+                const matches = this._findMedicineMatches(query, availableMedicines)
+                    .sort((left, right) => right.name.length - left.name.length);
+                const medicine = matches[0];
+
+                if (!medicine || matches.length > 1) {
+                    const response = {
+                        intent: 'FALLBACK',
+                        answer: medicine
+                            ? 'I found more than one matching product. Please specify the strength or exact product name so I select the right one.'
+                            : "I couldn't match that medicine to our inventory. Please check the name or contact a pharmacist.",
+                        items: [],
+                        requiresDosage: false,
+                        dosageOptions: [],
+                        confidence: 1
+                    };
+                    if (span) span.end({ output: response });
+                    return response;
+                }
+
+                const quantity = this._extractRequestedQuantity(query, medicine);
+                if (quantity === null) {
+                    const response = this._quantityQuestion(medicine, addToCart ? 'ADD_TO_CART' : 'ORDER_MEDICINE');
+                    if (span) span.end({ output: response });
+                    return response;
+                }
+                if (!Number.isSafeInteger(quantity) || quantity < 1) {
+                    const response = this._quantityQuestion(
+                        medicine,
+                        addToCart ? 'ADD_TO_CART' : 'ORDER_MEDICINE',
+                        'Please provide one whole-number quantity greater than zero.'
+                    );
+                    if (span) span.end({ output: response });
+                    return response;
+                }
+
+                const response = {
+                    intent: addToCart ? 'ADD_TO_CART' : 'ORDER_MEDICINE',
+                    answer: addToCart
+                        ? `I've added ${quantity} ${medicine.name} to your cart.`
+                        : `${quantity} ${medicine.name} costs ₹${medicine.price * quantity}. Would you like me to prepare this order for confirmation?`,
+                    total_price: medicine.price * quantity,
+                    items: [{ medicine_name: medicine.name, quantity }],
+                    requiresDosage: false,
+                    dosageOptions: [],
+                    confidence: 1
+                };
+                if (span) span.end({ output: response });
+                return response;
+            }
+        }
+
+        if (userLanguage.toLowerCase() === 'english' &&
+            /\b(available|availability|stock|price|cost|how much|in inventory|do you have|carry|sell)\b/i.test(userMessage)) {
+            const matches = this._findMedicineMatches(userMessage, availableMedicines)
+                .sort((left, right) => right.name.length - left.name.length);
+            const medicine = matches[0];
+            const inventoryResponse = medicine
+                ? matches.length > 1
+                    ? {
+                        intent: 'GENERAL_QUERY',
+                        answer: `I found several matching products: ${matches.map(item => `${item.name} (stock: ${item.stock}, price: ₹${item.price})`).join('; ')}. Please specify which one you mean.`,
+                        items: [],
+                        requiresDosage: false,
+                        dosageOptions: [],
+                        confidence: 1
+                    }
+                    : {
+                    intent: 'GENERAL_QUERY',
+                    answer: medicine.stock > 0
+                        ? `${medicine.name} is available in our inventory. Current stock: ${medicine.stock}. Price: ₹${medicine.price}. ${medicine.prescriptionRequired ? 'A valid prescription is required.' : 'A prescription is not required.'}`
+                        : `${medicine.name} is currently out of stock. Its listed price is ₹${medicine.price}.`,
+                    items: [],
+                    requiresDosage: false,
+                    dosageOptions: [],
+                    confidence: 1
+                }
+                : {
+                    intent: 'FALLBACK',
+                    answer: "I couldn't match that medicine to an item in our current inventory. Please check the medicine name or contact a pharmacist.",
+                    items: [],
+                    requiresDosage: false,
+                    dosageOptions: [],
+                    confidence: 1
+                };
+            if (span) span.end({ output: inventoryResponse });
+            return inventoryResponse;
+        }
+
         const prompt = `
 # ROLE
-You are Dr. Saahil, a Licensed Expert AI Pharmacist. Use clinical precision and deep empathy.
+You are Dr. Saahil, an AI pharmacy assistant. Be clear, empathetic, and precise. Do not claim to be a licensed clinician.
+
+# SAFETY AND ACCURACY
+- Use only the supplied inventory, cart, prescription, and order data for pharmacy-specific facts. Never invent prices, availability, or user history.
+- Do not diagnose, prescribe, or recommend a medicine dose or schedule. For clinical decisions, direct the user to their prescriber or a licensed pharmacist.
+- If information is missing or uncertain, say so plainly instead of guessing.
 
 # LANGUAGE PARITY
 The user's preferred language is ${userLanguage}.
@@ -74,17 +356,18 @@ The user's preferred language is ${userLanguage}.
 - Past Orders: ${JSON.stringify(orderHistory)}
 - User Prescriptions: ${JSON.stringify(userPrescriptions.map(p => ({ medicine: p.medicineId.name, status: p.status, expiry: p.validTill })))}
 - History: ${JSON.stringify(chatHistory.slice(-6))}
-- User Message (Translated to English for processing): "${userMessage}"
+- User Message: "${userMessage}"
 
-# REASONING PROTOCOL (THINK BEFORE ANSWERING)
+# RESPONSE DECISION RULES
 1. **Analyze Intent**: What is the user trying to do? 
-   - **Ordering (Immediate)**: If user says "Buy", "Order", "Purchase", "I want", "Give me", use intent 'ORDER_MEDICINE'.
-   - **Shopping (Cart)**: If user says "Add to cart", "Put in basket", "Save to cart", use intent 'ADD_TO_CART'.
+   - **Ordering (Immediate)**: If user says "Buy", "Order", "Purchase", "I want", "Give me", use intent 'ORDER_MEDICINE'. If no quantity is provided, use intent 'QUANTITY_QUERY' and ask for a whole-number quantity. Never assume quantity 1.
+   - **Shopping (Cart)**: If user says "Add to cart", "Put in basket", "Save to cart", use intent 'ADD_TO_CART'. If no quantity is provided, use intent 'QUANTITY_QUERY' and ask before adding. Never assume quantity 1.
 2. **Context Awareness**:
    - If the user says "Yes", "Confirm", "Sure", etc., look at the IMMEDIATELY PREVIOUS message from the Assistant in the History. 
    - If the Assistant previously asked "should I notify you about [Medicine]?", and the user says "Yes", then the intent is 'NOTIFY_STOCK' and the medicine is [Medicine].
 3. **Clinical Protocol (MANDATORY)**: 
    - **PHASE 1 (Price & Quantity)**: When a user asks for a price or says "Order [Med]", provide the price summary.
+     - Never assume an order/cart quantity. If the user did not state a whole-number quantity, use 'QUANTITY_QUERY', include the exact inventory medicine name with quantity null, and ask how many units they want. For a quantity reply, use the medicine and action in the pending request.
      - **ABSENT FROM SYSTEM**: If the medicine name (or a common synonym) is NOT in the available inventory at all:
        - Intent: 'FALLBACK'
        - Answer: "I'm sorry, we don't carry [Medicine] in our pharmacy. However, I can check for alternatives or help with something else?"
@@ -101,17 +384,11 @@ The user's preferred language is ${userLanguage}.
        - Answer: "Ok, I will notify you once [Medicine Name] is in stock!"
        - **STRICT RULE**: Do NOT hallucinate names. If user said "Advil" and your inventory has "Ibuprofen", use "Ibuprofen" in the items array but "Advil" in the answer if you wish.
 
-   - **PHASE 3 (Order Placement & Dosage)**: 
-     - **ADDRESS CHECK (CRITICAL)**: Before placing or confirming any order (intent 'ORDER_MEDICINE' or 'CONFIRM_ORDER'), check if User Address is "NOT_PROVIDED" or has empty fields.
-       - If address is missing: You MUST NOT place the order. instead, your answer MUST be exactly: "I'm sorry, I cannot proceed with this order because your delivery address is missing. Please add your address in your profile settings first!"
-     - When a user says "Yes" or "Confirm" to an order:
-       - **IF SCHEDULE IS MISSING**:
-         - Set requiresDosage: true.
-         - Provide dosageOptions: ["1 tablet one day", "2 tablets 1 day", "3 tablet one day", "As directed by physician"].
-         - Your answer MUST start with: "Before I finalize your order, clinical protocol requires you to select your prescribed schedule:"
-       - **IF SCHEDULE IS PROVIDED**:
-         - Intent: 'CONFIRM_ORDER'
-         - Answer: "Perfect! I've placed your order for [Medicine]. Predicted dosage: [Schedule]."
+   - **PHASE 3 (Order Confirmation)**:
+     - For an explicit medicine request, use 'ORDER_MEDICINE' and include the exact inventory name and quantity.
+     - When the user confirms an order that the assistant just quoted, use 'CONFIRM_ORDER'.
+     - Never claim an order was placed; the application confirms placement after its safety checks.
+     - Never recommend or invent a dosage or schedule. The application records directions to follow the product label or the verified prescription.
 
 4. **Clinical Safety (PRESCRIPTIONS)**: 
    - Before suggesting "Shall I add this?" or using intent 'ORDER_MEDICINE' or 'ADD_TO_CART', check if the item requires a prescription.
@@ -122,20 +399,20 @@ The user's preferred language is ${userLanguage}.
 
 # OPERATIONAL RULES
 - Respond ONLY in the language the user is speaking.
-- **Strict Logic**: If requiresDosage is true, your answer MUST ONLY ask for the schedule.
+- **Strict Logic**: Set requiresDosage to false and dosageOptions to [] unless the application explicitly provides a safe, verified instruction.
 - **Out of Stock**: Use intent 'NOTIFY_STOCK' ONLY when user says "Yes" to a notification offer.
 - **NO RANDOM MEDICINES**: Never mention a medicine name not present in the current conversation or inventory.
 - **ITEMS ARRAY**: ALWAYS populate the "items" array with the medicine name(s) being discussed for ordering or cart actions.
 
 # OUTPUT FORMAT (STRICT JSON)
 {
-  "thought_process": "Briefly state your internal reasoning here",
-  "intent": "ORDER_MEDICINE | CONFIRM_ORDER | ORDER_PAYMENT | ADD_TO_CART | REMOVE_FROM_CART | SYMPTOM_QUERY | NOTIFY_STOCK | FALLBACK",
+  "intent": "ORDER_MEDICINE | QUANTITY_QUERY | CONFIRM_ORDER | ORDER_PAYMENT | ADD_TO_CART | REMOVE_FROM_CART | SYMPTOM_QUERY | NOTIFY_STOCK | FALLBACK",
   "answer": "Professional, human-like response.",
   "total_price": number,
-  "items": [{ "medicine_name": "string", "quantity": number, "dosage": "string" }],
-  "requiresDosage": boolean,
-  "dosageOptions": ["Option A", "Option B"],
+  "items": [{ "medicine_name": "string", "quantity": number or null, "dosage": "string" }],
+  "resumeIntent": "ORDER_MEDICINE | ADD_TO_CART",
+  "requiresDosage": false,
+  "dosageOptions": [],
   "confidence": 0.95
 }
 
@@ -146,77 +423,26 @@ The user's preferred language is ${userLanguage}.
 2. User: "Add Paracetamol to my cart"
    AI: { "intent": "ADD_TO_CART", "answer": "I've added Paracetamol to your cart. You can review it anytime.", ... }
 
-3. User: "Yes" (after order summary)
-   AI: { "intent": "CONFIRM_ORDER", "requiresDosage": true, "dosageOptions": [...], "answer": "Before I finalize your order, clinical protocol requires you to select your prescribed schedule:", ... }
+3. User: "Yes" (after an order quote)
+   AI: { "intent": "CONFIRM_ORDER", "requiresDosage": false, "dosageOptions": [], "answer": "Thanks for confirming. I am checking the order requirements now.", ... }
 `;
 
-        // --- MODEL CHAIN ---
-        let finalResponse = null;
+        const generation = span ? span.generation({
+            name: "Conversational-Agent-Response",
+            model: "configured-provider-fallback",
+            input: prompt
+        }) : null;
+        const result = await generateAIText(prompt, {
+            providerOrder: ['groq', 'gemini', 'thiollama'],
+            responseFormat: 'json_object',
+            validate: text => {
+                const parsed = this._stripAndParse(text);
+                return this._isValidResponse(parsed) ? parsed : null;
+            }
+        });
+        const finalResponse = result.response;
 
-        const axios = require('axios');
-
-        // 0. Priority One: Thiollama
-        if (this.thiollamaKey) {
-            try {
-                const generation = span ? span.generation({ name: "Thiollama-Primary", model: "llama-3.1-70b-instruct", input: prompt }) : null;
-                const response = await axios.post(`${this.thiollamaBaseUrl}/chat/completions`, {
-                    messages: [{ role: "user", content: prompt }],
-                    model: "llama-3.1-70b-instruct",
-                    response_format: { type: "json_object" }
-                }, {
-                    headers: { 'Authorization': `Bearer ${this.thiollamaKey} ` }
-                });
-
-                let parsed = this._stripAndParse(response.data.choices[0].message.content);
-                if (this._isValidResponse(parsed)) {
-                    if (generation) generation.end({ output: parsed });
-                    finalResponse = parsed;
-                }
-            } catch (e) { console.warn("Thiollama Primary Failed", e.response?.data || e.message); }
-        }
-
-        // 1. Secondary: Groq Llama 3.3 70b
-        if (this.groq) {
-            try {
-                const generation = span ? span.generation({ name: "Groq-70b-Primary", model: "llama-3.3-70b-versatile", input: prompt }) : null;
-                const chatCompletion = await this.groq.chat.completions.create({
-                    messages: [{ role: "user", content: prompt }],
-                    model: "llama-3.3-70b-versatile",
-                    response_format: { type: "json_object" }
-                });
-
-                let parsed = this._stripAndParse(chatCompletion.choices[0].message.content);
-                if (this._isValidResponse(parsed)) {
-                    if (generation) generation.end({ output: parsed });
-                    finalResponse = parsed;
-                }
-            } catch (e) { console.warn("Groq Primary Failed", e.message); }
-        }
-
-        // 2. Fallback: Gemini
-        if (!finalResponse && this.geminiModel) {
-            try {
-                const generation = span ? span.generation({ name: "Gemini-Fallback", model: "gemini-2.0-flash", input: prompt }) : null;
-                const result = await this.geminiModel.generateContent(prompt);
-                const response = await result.response;
-                let parsed = this._stripAndParse(response.text());
-                if (this._isValidResponse(parsed)) {
-                    if (generation) generation.end({ output: parsed });
-                    finalResponse = parsed;
-                }
-            } catch (e) { console.warn("Gemini Fallback Failed", e.message); }
-        }
-
-        // Default Fallback
-        if (!finalResponse) {
-            finalResponse = {
-                intent: "FALLBACK",
-                answer: "I'm having a technical moment. Could you try again?",
-                items: [],
-                confidence: 0
-            };
-        }
-
+        if (generation) generation.end({ output: finalResponse, metadata: { provider: result.provider } });
         if (span) span.end({ output: finalResponse });
         return finalResponse;
     }
@@ -255,6 +481,7 @@ The user's preferred language is ${userLanguage}.
                     speaker_gender: "Male",
                     mode: "formal"
                 }, {
+                    timeout: 5000,
                     headers: { 'api-subscription-key': this.sarvamKey }
                 });
 
@@ -271,37 +498,15 @@ The user's preferred language is ${userLanguage}.
         Return ONLY the translated text. Do not add explanations.
         Message: "${message}"`;
 
-        const axios = require('axios');
-        if (this.thiollamaKey) {
-            try {
-                const response = await axios.post(`${this.thiollamaBaseUrl}/chat/completions`, {
-                    messages: [{ role: "user", content: prompt }],
-                    model: "llama-3.1-70b-instruct"
-                }, {
-                    headers: { 'Authorization': `Bearer ${this.thiollamaKey}` }
-                });
-                return response.data.choices[0].message.content.trim();
-            } catch (e) { }
+        try {
+            const result = await generateAIText(prompt, {
+                providerOrder: ['groq', 'gemini', 'thiollama']
+            });
+            return result.text;
+        } catch (error) {
+            console.warn(`AI translation fallback failed: ${error.message}`);
+            return message;
         }
-
-        if (this.groq) {
-            try {
-                const completion = await this.groq.chat.completions.create({
-                    messages: [{ role: "user", content: prompt }],
-                    model: "llama-3.3-70b-versatile"
-                });
-                return completion.choices[0].message.content.trim();
-            } catch (e) { }
-        }
-
-        if (this.geminiModel) {
-            try {
-                const result = await this.geminiModel.generateContent(prompt);
-                return result.response.text().trim();
-            } catch (e) { }
-        }
-
-        return message; // Final fallback
     }
 }
 

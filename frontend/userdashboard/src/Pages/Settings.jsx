@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import {
   Moon, Sun, Globe, Mic, Bell, Shield,
   User, Sliders, Check, LogOut, HeartPulse, History

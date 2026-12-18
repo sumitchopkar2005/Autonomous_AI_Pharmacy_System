@@ -162,19 +162,25 @@ export default function AgentChat() {
             intent: agentResponse?.intent || 'GENERAL_QUERY',
             time: new Date()
           }]);
-        } catch {
+        } catch (error) {
+          const errorMessage = error.response?.data?.message || error.response?.data?.error ||
+            (error.code === 'ECONNABORTED'
+              ? 'The AI response timed out. Please try again.'
+              : 'AI service is unavailable. Please try again later.');
           setMessages(p => [...p, {
             role: 'agent',
-            content: 'I can help with: ordering refills, generating reports, checking system health, or adding vendors. What would you like?',
+            content: errorMessage,
             intent: 'FALLBACK',
             time: new Date()
           }]);
         }
       }
     } catch (e) {
+      const errorMessage = e.response?.data?.message || e.response?.data?.error ||
+        'Something went wrong. Please try again.';
       setMessages(p => [...p, {
         role: 'agent',
-        content: 'Something went wrong. Please try again.',
+        content: errorMessage,
         intent: 'FALLBACK',
         time: new Date()
       }]);

@@ -1,14 +1,10 @@
 import React from 'react';
-import { useTheme } from '../context/ThemeContext';
 import { useSidebar } from '../context/SidebarContext';
 import Sidebar from './Sidebar';
 import Header from './Header';
-import { useOrders } from '../context/OrderContext';
-import { useChat } from '../context/ChatContext';
 
 const Layout = ({ children }) => {
   const { isCollapsed, isMobileOpen, closeMobileSidebar } = useSidebar();
-  const { addMessageToActive } = useChat();
 
   return (
     <div className="min-h-screen flex transition-colors duration-500 bg-brand-background text-brand-text-primary">

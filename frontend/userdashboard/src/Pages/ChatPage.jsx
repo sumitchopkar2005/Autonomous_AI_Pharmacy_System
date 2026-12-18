@@ -6,16 +6,12 @@ import {
   XCircle, CheckCircle2, PauseCircle, PlayCircle
 } from 'lucide-react';
 import { useTheme } from '../context/ThemeContext';
-import { useOrders } from '../context/OrderContext';
-import { useSidebar } from '../context/SidebarContext';
 import { useChat } from '../context/ChatContext';
 import { Button, ChatBubble, Badge, Toast } from '../Component/UI';
 import api from '../services/api';
 
 const ChatPage = () => {
   const { theme, language, setLanguage } = useTheme();
-  const { placeOrder } = useOrders();
-  const { collapseSidebar, expandSidebar } = useSidebar();
   const {
     sessions,
     currentMessages: messages,

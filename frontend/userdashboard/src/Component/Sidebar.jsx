@@ -6,13 +6,11 @@ import {
   Calendar, Settings, LogOut, Sun, Moon, User, ChevronRight, MapPin
 } from 'lucide-react';
 import { useTheme } from '../context/ThemeContext';
-import { useAuth } from '../context/AuthContext';
 import { useSidebar } from '../context/SidebarContext';
 import { Toggle } from './UI';
 
 const Sidebar = () => {
   const { theme, toggleTheme } = useTheme();
-  const { user } = useAuth();
   const { isCollapsed, isMobileOpen, closeMobileSidebar } = useSidebar();
   const navigate = useNavigate();
   const location = useLocation();
@@ -25,8 +23,6 @@ const Sidebar = () => {
     { name: 'Dispatch Profile', icon: <MapPin size={20} />, path: '/profile' },
     { name: 'Settings', icon: <Settings size={20} />, path: '/settings' },
   ];
-
-  const activeItem = menuItems.find(item => location.pathname === item.path) || menuItems[0];
 
   return (
     <>

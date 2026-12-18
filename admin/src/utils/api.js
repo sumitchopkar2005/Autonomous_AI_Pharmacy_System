@@ -74,8 +74,8 @@ export const updateOrderStatus = (id, status) => api.put(`/admin/orders/${id}`, 
 export const getUserOrderHistory = (userId) => api.get(`/order/history/${userId}`);
 
 // AGENT
-export const chatWithAgent = (userMessage) => api.post('/agent/chat', { userMessage });
-export const chatWithAdminAI = (message) => api.post('/admin/ai-chat', { message });
+export const chatWithAgent = (userMessage) => api.post('/agent/chat', { userMessage }, { timeout: 20000 });
+export const chatWithAdminAI = (message) => api.post('/admin/ai-chat', { message }, { timeout: 20000 });
 export const getAgentLogs = () => api.get('/agent/logs');
 
 // NOTIFICATIONS

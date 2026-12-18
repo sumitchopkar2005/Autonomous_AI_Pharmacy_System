@@ -6,20 +6,11 @@ const Notification = require('../schema/Notification');
 const Prescription = require('../schema/Prescription');
 const axios = require('axios');
 const { checkLowStockAndNotify } = require('../utils/inventoryUtility');
-const { GoogleGenerativeAI } = require("@google/generative-ai");
-const Groq = require("groq-sdk");
 
 const langfuse = require('../utils/langfuseClient');
 
 class OrderPlacementAgent {
     constructor() {
-        if (process.env.GEMINI_API_KEY) {
-            this.genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
-            this.geminiModel = this.genAI.getGenerativeModel({ model: "gemini-2.0-flash" }, { apiVersion: "v1" });
-        }
-        if (process.env.GROQ_API_KEY) {
-            this.groq = new Groq({ apiKey: process.env.GROQ_API_KEY });
-        }
         this.langfuse = langfuse;
     }
 
@@ -92,61 +83,8 @@ class OrderPlacementAgent {
 
             const finalTotal = providedTotalAmount || totalAmount;
 
-            // --- CALCULATE ESTIMATED END DATE VIA AI ---
-            let estimatedEndDate = null;
-            const prompt = `Based on the following items and current date (${new Date().toISOString()}), predict the single date when the USER will completely finish ALL these medications. Return ONLY the ISO date string.
-            Items: ${JSON.stringify(itemsWithPrices)}`;
-
-            // --- LANGFUSE GENERATION ---
-            const generation = trace ? trace.generation({
-                name: "EndDatePrediction",
-                model: this.groq ? "llama-3.3-70b-versatile" : "gemini-2.0-flash",
-                input: prompt
-            }) : null;
-
-            // Choice 1: Groq
-            if (this.groq) {
-                try {
-                    const chatCompletion = await this.groq.chat.completions.create({
-                        messages: [{ role: "user", content: prompt }],
-                        model: "llama-3.3-70b-versatile",
-                    });
-                    estimatedEndDate = new Date(chatCompletion.choices[0].message.content.trim());
-                } catch (e) {
-                    console.error("Groq End Date Prediction Failed (Primary):", e.message);
-                    if (e.status === 429) {
-                        try {
-                            console.log("Using Groq Fallback (Llama 3.1 8b) for End Date...");
-                            const fallbackComp = await this.groq.chat.completions.create({
-                                messages: [{ role: "user", content: prompt }],
-                                model: "llama-3.1-8b-instant",
-                            });
-                            estimatedEndDate = new Date(fallbackComp.choices[0].message.content.trim());
-                        } catch (fallbackErr) {
-                            console.error("Groq Fallback Failed:", fallbackErr.message);
-                        }
-                    }
-                }
-            }
-
-            // Choice 2: Gemini (Fallback)
-            if (!estimatedEndDate && this.geminiModel) {
-                try {
-                    const result = await this.geminiModel.generateContent(prompt);
-                    estimatedEndDate = new Date(result.response.text().trim());
-                } catch (e) {
-                    console.error("Gemini End Date Prediction Failed:", e.message);
-                }
-            }
-
-            // Fallback: Default 30 days
-            if (!estimatedEndDate || isNaN(estimatedEndDate.getTime())) {
-                estimatedEndDate = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
-            }
-
-            if (generation) {
-                generation.end({ output: estimatedEndDate.toISOString() });
-            }
+            // Order data lacks a prescribed supply duration, so use the existing 30-day estimate.
+            const estimatedEndDate = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
 
             const newOrder = new Order({
                 userId,
@@ -221,55 +159,8 @@ class OrderPlacementAgent {
             const order = await Order.findById(orderId).populate('items.medicineId');
             if (!order) throw new Error("Order not found");
 
-            // 1. AI PREDICTION: Estimated End Date
-            const prompt = `Based on these medications and current date (${new Date().toISOString()}), 
-            predict the SINGLE date when the user will run out of ALL these items. 
-            Return ONLY the ISO date string.
-            Items: ${JSON.stringify(order.items)}`;
-
-            const generation = trace ? trace.generation({
-                name: "FinalEndDatePrediction",
-                model: this.groq ? "llama-3.3-70b-versatile" : "gemini-2.0-flash",
-                input: prompt
-            }) : null;
-
-            let estimatedEndDate = null;
-            if (this.groq) {
-                try {
-                    const comp = await this.groq.chat.completions.create({
-                        messages: [{ role: "user", content: prompt }],
-                        model: "llama-3.3-70b-versatile",
-                    });
-                    estimatedEndDate = new Date(comp.choices[0].message.content.trim());
-                } catch (e) {
-                    console.error("Groq Finalize Prediction Failed (Primary):", e);
-                    if (e.status === 429) {
-                        try {
-                            console.log("Using Groq Fallback (Llama 3.1 8b) for Finalization...");
-                            const fallbackComp = await this.groq.chat.completions.create({
-                                messages: [{ role: "user", content: prompt }],
-                                model: "llama-3.1-8b-instant",
-                            });
-                            estimatedEndDate = new Date(fallbackComp.choices[0].message.content.trim());
-                        } catch (fallbackErr) {
-                            console.error("Groq Finalize Fallback Failed:", fallbackErr.message);
-                        }
-                    }
-                }
-            }
-
-            if (!estimatedEndDate && this.geminiModel) {
-                try {
-                    const result = await this.geminiModel.generateContent(prompt);
-                    estimatedEndDate = new Date(result.response.text().trim());
-                } catch (e) { console.error("Gemini Finalize Prediction Failed:", e); }
-            }
-
-            if (!estimatedEndDate || isNaN(estimatedEndDate.getTime())) {
-                estimatedEndDate = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
-            }
-
-            if (generation) generation.end({ output: estimatedEndDate.toISOString() });
+            // Keep the existing estimate fallback; item records do not contain supply duration.
+            const estimatedEndDate = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
 
             // 2. UPDATE ORDER, STOCK & PRESCRIPTION USAGE
             order.estimatedEndDate = estimatedEndDate;

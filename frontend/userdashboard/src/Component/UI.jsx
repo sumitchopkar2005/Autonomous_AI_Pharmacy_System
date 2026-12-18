@@ -1,12 +1,10 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { motion } from 'framer-motion';
 import { useTheme } from '../context/ThemeContext';
 import { ChevronDown, X, Check, Bell, Pill } from 'lucide-react';
 import { useChat } from '../context/ChatContext';
 
 export const Button = ({ children, variant = 'primary', size = 'md', className = '', loading = false, disabled = false, ...props }) => {
-  const { theme } = useTheme();
-
   const baseStyles = "inline-flex items-center justify-center font-bold rounded-xl transition-all duration-300 active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed";
 
   const variants = {
@@ -100,7 +98,6 @@ export const Toggle = ({ enabled, onChange }) => {
 
 export const Dropdown = ({ trigger, children, className = '' }) => {
   const [isOpen, setIsOpen] = useState(false);
-  const { theme } = useTheme();
 
   return (
     <div className="relative inline-block text-left">
@@ -148,7 +145,6 @@ export const Toast = ({ message, type = 'success', visible, onClose }) => {
 
 export const ChatBubble = ({ role, content, metadata, timestamp }) => {
   const isUser = role === 'user';
-  const { theme } = useTheme();
   const { addMessageToActive } = useChat() || {};
   const [selectedDosage, setSelectedDosage] = useState('');
   const [isSubmitted, setIsSubmitted] = useState(false);

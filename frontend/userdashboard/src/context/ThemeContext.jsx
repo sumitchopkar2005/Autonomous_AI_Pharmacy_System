@@ -7,17 +7,18 @@ export const useTheme = () => useContext(ThemeContext);
 
 export const ThemeProvider = ({ children }) => {
   const { user } = useAuth();
-  const [theme, setTheme] = useState(() => localStorage.getItem('app-theme') || 'light');
-  const [language, setLanguage] = useState(() => localStorage.getItem('app-lang') || 'English');
-  const [voiceMode, setVoiceMode] = useState(() => localStorage.getItem('app-voice') === 'true');
 
-  useEffect(() => {
-    if (user) {
-      if (user.theme) setTheme(user.theme);
-      if (user.language) setLanguage(user.language);
-      if (user.voiceMode !== undefined) setVoiceMode(user.voiceMode);
-    }
-  }, [user?.id]);
+  return (
+    <UserThemeProvider key={user?.id || 'anonymous'} user={user}>
+      {children}
+    </UserThemeProvider>
+  );
+};
+
+const UserThemeProvider = ({ children, user }) => {
+  const [theme, setTheme] = useState(() => user?.theme || localStorage.getItem('app-theme') || 'light');
+  const [language, setLanguage] = useState(() => user?.language || localStorage.getItem('app-lang') || 'English');
+  const [voiceMode, setVoiceMode] = useState(() => user?.voiceMode ?? localStorage.getItem('app-voice') === 'true');
 
   useEffect(() => {
     localStorage.setItem('app-theme', theme);

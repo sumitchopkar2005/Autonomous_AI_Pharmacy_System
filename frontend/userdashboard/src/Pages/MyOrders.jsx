@@ -2,13 +2,11 @@ import React from 'react';
 import { motion } from 'framer-motion';
 import { useNavigate } from 'react-router-dom';
 import { Package, Truck, Calendar, Info, XCircle, ChevronRight } from 'lucide-react';
-import { useTheme } from '../context/ThemeContext';
 import { useOrders } from '../context/OrderContext';
 import { Card, Badge, Button } from '../Component/UI';
 
 const MyOrders = () => {
   const navigate = useNavigate();
-  const { theme } = useTheme();
   const { orders, cancelOrder } = useOrders();
 
   const getStatusVariant = (status) => {

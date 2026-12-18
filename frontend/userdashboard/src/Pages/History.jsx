@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
@@ -11,15 +11,16 @@ import { useChat } from '../context/ChatContext';
 import { Card, Badge, Button, Dropdown } from '../Component/UI';
 
 const HistoryPage = () => {
-  const { orders, loading } = useOrders();
+  const { orders } = useOrders();
   const { addMessageToActive } = useChat();
   const navigate = useNavigate();
+  const reorderCount = useRef(0);
   const [filter, setFilter] = useState('ALL');
   const [searchTerm, setSearchTerm] = useState('');
 
   const handleReorder = (medicineName) => {
     const userMsg = {
-      id: Date.now(),
+      id: `reorder-${reorderCount.current++}`,
       role: 'user',
       content: medicineName,
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })

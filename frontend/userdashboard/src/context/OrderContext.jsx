@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { useAuth } from './AuthContext';
 import { orderAPI, cartAPI, notificationAPI } from '../services/api';
 
@@ -14,7 +14,7 @@ export const OrderProvider = ({ children }) => {
   const [notifications, setNotifications] = useState([]);
 
   // 1. Fetch orders history from backend
-  const fetchOrders = async () => {
+  const fetchOrders = useCallback(async () => {
     if (!user?.id) return;
     setLoading(true);
     try {
@@ -38,7 +38,7 @@ export const OrderProvider = ({ children }) => {
     } finally {
       setLoading(false);
     }
-  };
+  }, [user?.id]);
 
   const cancelOrder = async (orderId) => {
     try {
@@ -52,7 +52,7 @@ export const OrderProvider = ({ children }) => {
   };
 
   // 2. Sync Cart with Backend
-  const fetchCart = async () => {
+  const fetchCart = useCallback(async () => {
     if (!user?.id) return;
     try {
       const { data } = await cartAPI.get();
@@ -76,10 +76,10 @@ export const OrderProvider = ({ children }) => {
     } catch (error) {
       console.error("Failed to fetch cart:", error);
     }
-  };
+  }, [user?.id]);
 
   // 3. Fetch Notifications
-  const fetchNotifications = async () => {
+  const fetchNotifications = useCallback(async () => {
     if (!user?.id) return;
     try {
       const { data } = await notificationAPI.getUserNotifications(user.id);
@@ -87,7 +87,7 @@ export const OrderProvider = ({ children }) => {
     } catch (error) {
       console.warn("Failed to fetch notifications:", error);
     }
-  };
+  }, [user?.id]);
 
   const markNotificationAsRead = async (id) => {
     try {
@@ -125,7 +125,7 @@ export const OrderProvider = ({ children }) => {
       setNotifications([]);
     }
     return () => clearInterval(interval);
-  }, [user]);
+  }, [user?.id, fetchOrders, fetchCart, fetchNotifications]);
 
   const [stats, setStats] = useState({
     activeOrders: 0,

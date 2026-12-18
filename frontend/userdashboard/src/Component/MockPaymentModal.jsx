@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { CreditCard, Lock, ShieldCheck, Loader2, CheckCircle2 } from 'lucide-react';
 
@@ -6,11 +6,10 @@ const MockPaymentModal = ({ isOpen, onClose, total, onPaymentSuccess }) => {
     const [step, setStep] = useState('select'); // select, processing, success
     const [method, setMethod] = useState('card');
 
-    useEffect(() => {
-        if (!isOpen) {
-            setStep('select');
-        }
-    }, [isOpen]);
+    const handleClose = () => {
+        setStep('select');
+        onClose();
+    };
 
     const handlePay = () => {
         setStep('processing');
@@ -18,7 +17,7 @@ const MockPaymentModal = ({ isOpen, onClose, total, onPaymentSuccess }) => {
             setStep('success');
             setTimeout(() => {
                 onPaymentSuccess();
-                onClose();
+                handleClose();
             }, 2000);
         }, 2500);
     };
@@ -45,7 +44,7 @@ const MockPaymentModal = ({ isOpen, onClose, total, onPaymentSuccess }) => {
                                 </div>
                             </div>
                             <button
-                                onClick={onClose}
+                                onClick={handleClose}
                                 className="w-8 h-8 rounded-full hover:bg-slate-100 dark:hover:bg-white/5 flex items-center justify-center opacity-40 hover:opacity-100 transition-all font-bold"
                             >
                                 ✕

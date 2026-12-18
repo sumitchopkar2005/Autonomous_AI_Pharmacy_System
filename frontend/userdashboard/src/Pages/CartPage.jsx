@@ -8,7 +8,7 @@ import { useNavigate } from 'react-router-dom';
 
 const CartPage = () => {
   const { theme } = useTheme();
-  const { cart, removeFromCart, updateCartQty, placeCartOrder, loading, fetchCart } = useOrders();
+  const { cart, removeFromCart, updateCartQty, placeCartOrder, loading } = useOrders();
   const navigate = useNavigate();
 
   const total = cart.reduce((sum, item) => sum + (item.price || 0) * item.qty, 0);

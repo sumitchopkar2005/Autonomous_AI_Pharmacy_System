@@ -20,7 +20,6 @@ const ChatBot = ({ theme: propTheme = 'dark' }) => {
     const [isListening, setIsListening] = useState(false);
     const [showUploadMenu, setShowUploadMenu] = useState(false);
     const uploadMenuRef = useRef(null);
-    // Removed local selectedLanguage state
     const [attachedFile, setAttachedFile] = useState(null);
     const [filePreview, setFilePreview] = useState(null);
     const messagesEndRef = useRef(null);
@@ -100,18 +99,6 @@ const ChatBot = ({ theme: propTheme = 'dark' }) => {
         } catch (error) {
             console.error("STT Upload Error:", error);
         }
-    };
-
-    /**
-     * MULTILINGUAL API INTEGRATION POINT
-     * This function handles message translation logic.
-     * Integration with APIs like Microsoft Translator or Google Translate 
-     * should happen here.
-     */
-    const handleTranslation = (text, targetLang) => {
-        console.log(`Translating: "${text}" to ${targetLang}`);
-        // Integration point for translation logic
-        return text; // Currently returns original text
     };
 
     const handleFileSelect = (e) => {
@@ -195,7 +182,7 @@ const ChatBot = ({ theme: propTheme = 'dark' }) => {
                             <div className={`w-2 h-2 rounded-full animate-pulse ${theme === 'dark' ? 'bg-green-500' : 'bg-blue-500'}`}></div>
                             <span className={`text-[10px] uppercase font-bold tracking-widest ${theme === 'dark' ? 'text-purple-300/60' : 'text-blue-600/60'}`}>Secure Core Active</span>
                             <span className="mx-2 opacity-20 text-white">|</span>
-                            <span className={`text-[10px] uppercase font-black tracking-tighter ${theme === 'dark' ? 'text-brand-primary' : 'text-blue-600'}`}>{selectedLanguage}</span>
+                            <span className={`text-[10px] uppercase font-black tracking-tighter ${theme === 'dark' ? 'text-brand-primary' : 'text-blue-600'}`}>{language}</span>
                         </div>
                         <button className={`p-2 rounded-lg transition-colors ${theme === 'dark' ? 'hover:bg-purple-500/10 text-purple-400' : 'hover:bg-gray-100 text-gray-400'}`}>
                             <MoreVertical size={20} />
@@ -427,7 +414,7 @@ const ChatBot = ({ theme: propTheme = 'dark' }) => {
                                                 key={i}
                                                 className="w-1 bg-red-500 rounded-full animate-pulse"
                                                 style={{
-                                                    height: `${Math.random() * 15 + 5}px`,
+                                                    height: `${8 + ((i * 7) % 15)}px`,
                                                     animationDelay: `${i * 0.1}s`,
                                                     animationDuration: '0.6s'
                                                 }}

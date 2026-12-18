@@ -70,10 +70,14 @@ export default function AdminAIChat() {
             setMessages(prev => [...prev, agentMessage]);
         } catch (error) {
             console.error('AI Chat Error:', error);
-            toast.error('Failed to get response from AI');
+            const errorMessage = error.response?.data?.message || error.response?.data?.error ||
+                (error.code === 'ECONNABORTED'
+                    ? 'The AI response timed out. Please try again.'
+                    : 'AI service is unavailable. Please try again later.');
+            toast.error(errorMessage);
             setMessages(prev => [...prev, {
                 role: 'agent',
-                content: "I'm sorry, I encountered an error while processing your request. Please try again or check your connection.",
+                content: errorMessage,
                 time: new Date(),
                 type: 'text'
             }]);

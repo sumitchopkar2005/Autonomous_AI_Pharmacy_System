@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useMemo } from 'react';
 import api from '../services/api';
 import { useAuth } from './AuthContext';
 import { useOrders } from './OrderContext';
@@ -10,15 +10,16 @@ export const useChat = () => useContext(ChatContext);
 export const ChatProvider = ({ children }) => {
   const { user } = useAuth();
   const { fetchCart, fetchOrders, fetchNotifications } = useOrders();
+  const userId = user?.id;
 
   // Storage keys
-  const HISTORY_KEY = user ? `chat-history-${user.id}` : null;
-  const ACTIVE_CHAT_KEY = user ? `active-chat-${user.id}` : null;
-  const ACTIVE_SESSION_KEY = user ? `active-session-id-${user.id}` : null;
+  const HISTORY_KEY = userId ? `chat-history-${userId}` : null;
+  const ACTIVE_CHAT_KEY = userId ? `active-chat-${userId}` : null;
+  const ACTIVE_SESSION_KEY = userId ? `active-session-id-${userId}` : null;
 
-  const defaultMessages = [
+  const defaultMessages = useMemo(() => [
     { id: 1, role: 'ai', content: "Hello! I'm Dr. Saahil, your personal AI Pharmacist. I’m here to help you manage your health and prescriptions. How can I assist you today?", timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }
-  ];
+  ], []);
 
   // sessions: [{ id, title, messages, timestamp }]
   const [sessions, setSessions] = useState([]);
@@ -28,7 +29,7 @@ export const ChatProvider = ({ children }) => {
 
   // Load user-specific data whenever user changes
   useEffect(() => {
-    if (user && HISTORY_KEY) {
+    if (userId && HISTORY_KEY) {
       // Load sessions
       const savedHistory = localStorage.getItem(HISTORY_KEY);
       setSessions(savedHistory ? JSON.parse(savedHistory) : []);
@@ -46,18 +47,18 @@ export const ChatProvider = ({ children }) => {
       setCurrentMessages(defaultMessages);
       setCurrentSessionId(null);
     }
-  }, [user?.id]);
+  }, [userId, HISTORY_KEY, ACTIVE_CHAT_KEY, ACTIVE_SESSION_KEY, defaultMessages]);
 
   // Persist sessions to localStorage
   useEffect(() => {
-    if (user && HISTORY_KEY) {
+    if (userId && HISTORY_KEY) {
       localStorage.setItem(HISTORY_KEY, JSON.stringify(sessions));
     }
-  }, [sessions, HISTORY_KEY]);
+  }, [sessions, userId, HISTORY_KEY]);
 
   // Persist active chat to localStorage
   useEffect(() => {
-    if (user && ACTIVE_CHAT_KEY) {
+    if (userId && ACTIVE_CHAT_KEY) {
       localStorage.setItem(ACTIVE_CHAT_KEY, JSON.stringify(currentMessages));
       if (currentSessionId) {
         localStorage.setItem(ACTIVE_SESSION_KEY, currentSessionId);
@@ -65,7 +66,7 @@ export const ChatProvider = ({ children }) => {
         localStorage.removeItem(ACTIVE_SESSION_KEY);
       }
     }
-  }, [currentMessages, currentSessionId, ACTIVE_CHAT_KEY]);
+  }, [currentMessages, currentSessionId, userId, ACTIVE_CHAT_KEY, ACTIVE_SESSION_KEY]);
 
   // Unified Session Management:
   // Sync currentMessages into the sessions list whenever messages change
@@ -75,7 +76,7 @@ export const ChatProvider = ({ children }) => {
         prev.map(s => s.id === currentSessionId ? { ...s, messages: currentMessages } : s)
       );
     }
-  }, [currentMessages]);
+  }, [currentMessages, currentSessionId]);
 
   useEffect(() => {
     if (currentMessages.length > 1 && !currentSessionId) {
@@ -116,7 +117,7 @@ export const ChatProvider = ({ children }) => {
           userMessage: msg.content,
           userHistory: historyData,
           language: language
-        });
+        }, { timeout: 20000 });
 
         const aiMsg = {
           id: Date.now() + Math.random(),
@@ -134,10 +135,15 @@ export const ChatProvider = ({ children }) => {
         fetchNotifications();
       } catch (error) {
         console.error("AI Assistant Error:", error);
+        const fallbackMessage = error.code === 'ECONNABORTED'
+          ? "The AI response timed out. Please try again."
+          : "I'm sorry, I'm having trouble connecting to my knowledge base. Please try again later.";
+        const errorMessage = error.response?.data?.message || error.response?.data?.error ||
+          fallbackMessage;
         addMessageToActive({
           id: Date.now() + 1000,
           role: 'ai',
-          content: "I'm sorry, I'm having trouble connecting to my knowledge base. Please ensure your AI API keys (Groq/Gemini) are valid and your server is running.",
+          content: errorMessage,
           timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
         }, true);
       } finally {

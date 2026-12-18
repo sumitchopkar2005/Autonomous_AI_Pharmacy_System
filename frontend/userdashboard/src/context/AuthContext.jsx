@@ -1,32 +1,28 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState } from 'react';
 
 const AuthContext = createContext();
 
 export const AuthProvider = ({ children }) => {
-  const [user, setUser] = useState(null);
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    // Check for saved user and token on initial load
+  const [user, setUser] = useState(() => {
     const savedUser = localStorage.getItem('auth-user');
     const token = localStorage.getItem('token');
 
-    if (savedUser && token) {
-      try {
-        const parsedUser = JSON.parse(savedUser);
-        // Ensure id compatibility for both _id and id (self-healing)
-        if (parsedUser && parsedUser._id && !parsedUser.id) {
-          parsedUser.id = parsedUser._id;
-        }
-        setUser(parsedUser);
-      } catch (error) {
-        console.error("Failed to parse saved user:", error);
-        localStorage.removeItem('auth-user');
-        localStorage.removeItem('token');
+    if (!savedUser || !token) return null;
+
+    try {
+      const parsedUser = JSON.parse(savedUser);
+      if (parsedUser?._id && !parsedUser.id) {
+        parsedUser.id = parsedUser._id;
       }
+      return parsedUser;
+    } catch (error) {
+      console.error("Failed to parse saved user:", error);
+      localStorage.removeItem('auth-user');
+      localStorage.removeItem('token');
+      return null;
     }
-    setLoading(false);
-  }, []);
+  });
+  const loading = false;
 
   const login = (userData, token) => {
     // Ensure id compatibility for both _id and id (self-healing)
